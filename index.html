@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Intervalltimer">
+<meta name="theme-color" content="#f2f4f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1517" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Intervalltimer</title>
+<style>
+/* Eine Spalte: Phase, große Restzeit, Fortschritt, Einstellungen, Tasten unten */
+:root{--bg:#f2f4f5;--card:#fff;--ink:#142024;--muted:#5b6a70;--line:#d5dde0;
+  --work:#c2330f;--rest:#0f7a63;--ready:#8a6100;--phase:var(--ink);
+  --display:"Barlow Condensed","Arial Narrow",sans-serif;--body:system-ui,sans-serif;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1517;--card:#172125;--ink:#eef3f4;--muted:#93a4aa;--line:#2b393e;--work:#ff7a54;--rest:#45d1b0;--ready:#f0bb45;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1517;--card:#172125;--ink:#eef3f4;--muted:#93a4aa;--line:#2b393e;--work:#ff7a54;--rest:#45d1b0;--ready:#f0bb45;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body)}
+main{max-width:420px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:16px;text-align:center}
+body[data-phase="ready"]{--phase:var(--ready)}
+body[data-phase="work"]{--phase:var(--work)}
+body[data-phase="rest"]{--phase:var(--rest)}
+#phase{font-size:1.25rem;font-weight:700;color:var(--phase)}
+#time{font-family:var(--display);font-weight:700;font-size:clamp(6rem,38vw,10rem);line-height:1;font-variant-numeric:tabular-nums;color:var(--phase)}
+#info{color:var(--muted);font-variant-numeric:tabular-nums}
+.bar{height:10px;background:var(--line);border-radius:5px;overflow:hidden}
+.bar div{height:100%;width:0;background:var(--phase)}
+.controls{display:grid;grid-template-columns:1fr 2fr 1fr;gap:8px}
+button{font:inherit;font-weight:700;min-height:56px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer}
+#start{background:var(--ink);color:var(--bg);border-color:var(--ink);font-size:1.2rem}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--ready);outline-offset:2px}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.row{display:grid;grid-template-columns:1fr 56px 72px 56px;gap:8px;align-items:center;text-align:left}
+.row input{font:inherit;font-size:1.2rem;width:100%;min-height:56px;text-align:center;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+fieldset:disabled{display:none}
+.sound{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;align-items:center;text-align:left}
+.sound select,.sound input{font:inherit;width:100%;min-height:48px;accent-color:var(--ink)}
+.sound select{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 8px}
+.sound button{grid-column:1/-1}
+#note{font-size:.85rem;color:var(--muted)}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&display=swap">
+</head>
+<body data-phase="idle">
+<main>
+  <div id="phase" aria-live="polite"></div>
+  <div id="time"></div>
+  <div class="bar"><div id="fill"></div></div>
+  <div id="info"></div>
+  <div class="controls">
+    <button id="reset">Zurück</button>
+    <button id="start">Start</button>
+    <button id="skip">Weiter</button>
+  </div>
+  <fieldset id="settings"></fieldset>
+  <div class="sound">
+    <label for="kind">Klang</label>
+    <select id="kind"><option value="beep">Piepser (durchdringend)</option><option value="soft">Weich</option><option value="bell">Glocke</option></select>
+    <label for="volume">Lautstärke</label>
+    <input id="volume" type="range" min="0" max="100" step="5">
+    <button type="button" id="try">Probeton</button>
+  </div>
+  <div id="note">Die Zeit läuft im Hintergrund weiter. Ob die Töne dort zu hören sind, hängt vom Handy ab.</div>
+</main>
+<script>
+const FIELDS = [ // key, Name, Standard, Min, Max, Schritt
+  ["ready","Vorbereitung (s)",10,0,600,5],
+  ["work","Belastung (s)",20,1,3600,5],
+  ["rest","Pause (s)",10,0,3600,5],
+  ["rounds","Runden",8,1,99,1]];
+const NAMES = {ready:"Mach dich bereit",work:"Belastung",rest:"Pause"};
+const $ = id => document.getElementById(id);
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem("intervall")) || {}; } catch {}
+const cfg = {};
+const clamp = (v,f) => Number.isFinite(v) ? Math.min(f[4], Math.max(f[3], Math.round(v))) : f[2];
+let plan = [], idx = 0, left = 0, endAt = 0, running = false, done = false, ticker, audio, lock;
+
+function build(){
+  plan = [];
+  if (cfg.ready) plan.push({type:"ready",sec:cfg.ready,round:1});
+  for (let r = 1; r <= cfg.rounds; r++){
+    plan.push({type:"work",sec:cfg.work,round:r});
+    if (cfg.rest && r < cfg.rounds) plan.push({type:"rest",sec:cfg.rest,round:r});
+  }
+}
+const fmt = s => s < 60 ? String(s) : Math.floor(s/60) + ":" + String(s%60).padStart(2,"0");
+
+function render(){
+  const step = plan[idx], fresh = !running && !done && idx === 0 && left === step.sec*1000;
+  document.body.dataset.phase = done || fresh ? "idle" : step.type;
+  $("phase").textContent = done ? "Geschafft!" : fresh ? "Bereit" : NAMES[step.type] + (running ? "" : " (angehalten)");
+  $("time").textContent = done ? "0" : fmt(Math.ceil(left/1000));
+  $("fill").style.width = (done ? 100 : 100*(1 - left/(step.sec*1000))) + "%";
+  const total = Math.ceil((left/1000) + plan.slice(idx+1).reduce((a,p) => a+p.sec, 0));
+  $("info").textContent = done ? cfg.rounds + " Runden absolviert" :
+    "Runde " + step.round + " von " + cfg.rounds + " · noch " + Math.floor(total/60) + ":" + String(total%60).padStart(2,"0") + " gesamt";
+  $("start").textContent = running ? "Pause" : done ? "Nochmal" : fresh ? "Start" : "Fortsetzen";
+  $("skip").disabled = done;
+  $("settings").disabled = !fresh && !done;
+}
+
+// Töne werden an der Audio-Uhr vorgemerkt, damit sie auch ohne laufende Seiten-Timer kommen
+let tones = [];
+function tone(at, freq, dur){
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + at;
+  o.type = {beep:"square",soft:"sine",bell:"triangle"}[snd.kind]; o.frequency.value = freq;
+  const level = snd.volume / 100 * (snd.kind === "beep" ? .4 : 1);
+  g.gain.setValueAtTime(level, t);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + dur); tones.push(o);
+}
+// Ein Schlag auf die Boxglocke: unharmonische Teiltöne, die hohen verklingen schneller
+function strike(at){
+  if (!audio) return;
+  const t = audio.currentTime + at, level = Math.max(snd.volume / 100 * .35, .0001);
+  for (const [freq, part, dur] of [[587,.6,1.8],[1175,.5,1.4],[1480,1,1.2],[2093,.6,.8],[2960,.4,.5],[4186,.25,.25]]){
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(level * part, t);
+    g.gain.exponentialRampToValueAtTime(level * part / 1000, t + dur);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + dur); tones.push(o);
+  }
+}
+function signal(type, at = 0){
+  if (snd.kind === "bell"){ // Rundenbeginn ein Schlag, Rundenende drei
+    for (let i = 0; i < (type === "rest" || type === "done" ? 3 : 1); i++) strike(at + i * .3);
+    return;
+  }
+  tone(at, type === "work" ? 1200 : type === "done" ? 900 : 600, type === "done" ? 1.2 : .5);
+}
+function silence(){ tones.forEach(o => o.disconnect()); tones = []; }
+function schedule(){
+  silence();
+  if (!running) return;
+  let t = Math.max(0, endAt - Date.now()) / 1000;
+  for (let i = idx; i < plan.length; i++){
+    if (i > idx) t += plan[i].sec;
+    for (const s of [3,2,1]) if (s < plan[i].sec && t > s) tone(t - s, 800, .12);
+    signal(plan[i+1] ? plan[i+1].type : "done", t);
+  }
+}
+function buzz(){ if (navigator.vibrate) navigator.vibrate(done ? [300,100,300] : 300); }
+function unlockAudio(){
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+}
+async function keepAwake(){
+  try { lock = await navigator.wakeLock.request("screen"); $("note").textContent = "Der Bildschirm bleibt an, solange der Timer läuft."; }
+  catch { $("note").textContent = "Der Bildschirm kann hier nicht wach gehalten werden. Stell die automatische Sperre am Handy länger ein."; }
+}
+function stop(){
+  running = false; clearInterval(ticker);
+  if (!done) silence(); // der Schlusston soll ausklingen
+  if (lock) lock.release().catch(() => {}), lock = null;
+}
+function next(){
+  if (idx < plan.length-1){ idx++; left = plan[idx].sec*1000; endAt = Date.now() + left; }
+  else { done = true; left = 0; stop(); }
+}
+function tick(){
+  let changed = false, now = Date.now();
+  while (running && now >= endAt){ // holt verpasste Phasen nach
+    const over = now - endAt; next(); changed = true;
+    if (!done){ endAt -= over; }
+    left = done ? 0 : endAt - now;
+  }
+  if (running) left = endAt - now;
+  if (changed) buzz();
+  render();
+}
+function reset(){ stop(); silence(); done = false; idx = 0; build(); left = plan[0].sec*1000; render(); }
+
+$("start").onclick = () => {
+  if (running){ left = Math.max(0, endAt - Date.now()); stop(); return render(); }
+  if (done) reset();
+  unlockAudio();
+  const fresh = idx === 0 && left === plan[0].sec*1000;
+  running = true; endAt = Date.now() + left;
+  schedule();
+  if (fresh){ signal(plan[idx].type); buzz(); }
+  keepAwake(); ticker = setInterval(tick, 100); render();
+};
+$("skip").onclick = () => { next(); if (!running && !done) left = plan[idx].sec*1000; silence(); schedule(); signal(done ? "done" : plan[idx].type); buzz(); render(); };
+$("reset").onclick = reset;
+document.addEventListener("visibilitychange", () => { if (!document.hidden && running){ keepAwake(); tick(); audio && audio.resume().then(schedule); } });
+
+let snd = {kind:"beep", volume:60};
+try { snd = {...snd, ...JSON.parse(localStorage.getItem("intervall-ton"))}; } catch {}
+if (!["beep","soft","bell"].includes(snd.kind)) snd.kind = "beep";
+$("kind").value = snd.kind; $("volume").value = snd.volume;
+$("kind").onchange = $("volume").onchange = () => {
+  snd = {kind:$("kind").value, volume:Number($("volume").value)};
+  try { localStorage.setItem("intervall-ton", JSON.stringify(snd)); } catch {}
+  if (running) schedule(); else { unlockAudio(); signal("work"); }
+};
+$("try").onclick = () => { unlockAudio(); signal("work"); };
+
+for (const f of FIELDS){
+  const [key,name,,min,max,step] = f;
+  cfg[key] = clamp(Number(saved[key] ?? f[2]), f);
+  const row = document.createElement("div"); row.className = "row";
+  row.innerHTML = `<label for="${key}">${name}</label><button type="button" aria-label="${name} verringern">−</button><input id="${key}" type="number" inputmode="numeric" min="${min}" max="${max}"><button type="button" aria-label="${name} erhöhen">+</button>`;
+  const [minus, plus] = row.querySelectorAll("button"), input = row.querySelector("input");
+  const set = v => {
+    cfg[key] = clamp(v, f); input.value = cfg[key];
+    try { localStorage.setItem("intervall", JSON.stringify(cfg)); } catch {}
+    if (plan.length) reset();
+  };
+  input.value = cfg[key];
+  input.onchange = () => set(input.value === "" ? NaN : Number(input.value));
+  minus.onclick = () => set(cfg[key] - step);
+  plus.onclick = () => set(cfg[key] + step);
+  $("settings").append(row);
+}
+reset();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
