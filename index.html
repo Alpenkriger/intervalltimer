@@ -40,6 +40,8 @@ fieldset:disabled{display:none}
 .sound{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;align-items:center;text-align:left}
 .sound select,.sound input{font:inherit;width:100%;min-height:48px;accent-color:var(--ink)}
 .sound select{border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 8px}
+.sound .check{grid-column:1/-1;display:flex;gap:10px;align-items:center;font-size:.9rem;color:var(--muted);text-align:left}
+.sound .check input{width:24px;min-height:24px;flex:none}
 .sound button{grid-column:1/-1}
 #note{font-size:.85rem;color:var(--muted)}
 </style>
@@ -62,6 +64,7 @@ fieldset:disabled{display:none}
     <select id="kind"><option value="beep">Piepser (durchdringend)</option><option value="soft">Weich</option><option value="bell">Glocke</option></select>
     <label for="volume">Lautstärke</label>
     <input id="volume" type="range" min="0" max="100" step="5">
+    <label class="check" for="loud"><input id="loud" type="checkbox">Auch bei Stummschalter hörbar (Spotify wird dann evtl. pausiert)</label>
     <button type="button" id="try">Probeton</button>
   </div>
   <div id="note">Die Zeit läuft im Hintergrund weiter. Ob die Töne dort zu hören sind, hängt vom Handy ab.</div>
@@ -148,6 +151,7 @@ function schedule(){
 }
 function buzz(){ if (navigator.vibrate) navigator.vibrate(done ? [300,100,300] : 300); }
 function unlockAudio(){
+  try { if (navigator.audioSession) navigator.audioSession.type = snd.playback ? "playback" : "ambient"; } catch {}
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
 }
 async function keepAwake(){
@@ -190,14 +194,15 @@ $("skip").onclick = () => { next(); if (!running && !done) left = plan[idx].sec*
 $("reset").onclick = reset;
 document.addEventListener("visibilitychange", () => { if (!document.hidden && running){ keepAwake(); tick(); audio && audio.resume().then(schedule); } });
 
-let snd = {kind:"beep", volume:60};
+let snd = {kind:"beep", volume:60, playback:false};
 try { snd = {...snd, ...JSON.parse(localStorage.getItem("intervall-ton"))}; } catch {}
 if (!["beep","soft","bell"].includes(snd.kind)) snd.kind = "beep";
-$("kind").value = snd.kind; $("volume").value = snd.volume;
-$("kind").onchange = $("volume").onchange = () => {
-  snd = {kind:$("kind").value, volume:Number($("volume").value)};
+$("kind").value = snd.kind; $("volume").value = snd.volume; $("loud").checked = !!snd.playback;
+$("kind").onchange = $("volume").onchange = $("loud").onchange = () => {
+  snd = {kind:$("kind").value, volume:Number($("volume").value), playback:$("loud").checked};
   try { localStorage.setItem("intervall-ton", JSON.stringify(snd)); } catch {}
-  if (running) schedule(); else { unlockAudio(); signal("work"); }
+  unlockAudio();
+  if (running) schedule(); else signal("work");
 };
 $("try").onclick = () => { unlockAudio(); signal("work"); };
 
